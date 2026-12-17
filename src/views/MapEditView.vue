@@ -436,7 +436,16 @@ async function onPickFile(event: Event): Promise<void> {
 function onExport(): void {
   const map = draft.value
   if (!map) return
-  const blob = new Blob([JSON.stringify(map, null, 2)], { type: 'application/json' })
+  // dwg2grid 导出的地图还带 blocked[y][x]；编辑过障碍后要按 obstacles 重算，否则两者不一致
+  const output: Record<string, unknown> = { ...map }
+  if (Array.isArray(output.blocked)) {
+    const grid = Array.from({ length: map.height }, () => new Array<number>(map.width).fill(0))
+    for (const cell of map.obstacles) {
+      if (cell.y >= 0 && cell.y < map.height && cell.x >= 0 && cell.x < map.width) grid[cell.y][cell.x] = 1
+    }
+    output.blocked = grid
+  }
+  const blob = new Blob([JSON.stringify(output)], { type: 'application/json' })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url

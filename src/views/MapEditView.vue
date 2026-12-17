@@ -28,7 +28,24 @@ interface EditorSnapshot {
   stations: Station[]
 }
 
-type Tool = 'obstacle' | 'station' | 'charge' | 'erase'
+type StationKind = 'station' | 'charge' | 'workstation' | 'handover' | 'liftDoor' | 'parking'
+type Tool = 'obstacle' | StationKind | 'erase'
+
+const STATION_PREFIX: Record<StationKind, string> = {
+  station: 'S',
+  charge: 'C',
+  workstation: 'W',
+  handover: 'H',
+  liftDoor: 'L',
+  parking: 'P',
+}
+
+const MARK_KINDS: { type: StationKind; label: string }[] = [
+  { type: 'workstation', label: '工位' },
+  { type: 'handover', label: '接驳点' },
+  { type: 'liftDoor', label: '升降机口' },
+  { type: 'parking', label: '停靠位' },
+]
 
 const draft = ref<AgvMap | null>(null)
 const agvs = ref<AgvSnapshot[]>([])
@@ -46,13 +63,23 @@ const zoomPercent = ref(100)
 const mapRef = ref<MapCanvasApi | null>(null)
 const summaryOpen = ref(false)
 const strokePainted = new Set<string>()
+const loadedName = ref('')
+const fileInput = ref<HTMLInputElement | null>(null)
 
 const TOOL_OPTIONS = [
   { value: 'obstacle', label: '障碍', icon: 'grid', key: '1' },
-  { value: 'station', label: '站点', icon: 'pin', key: '2' },
-  { value: 'charge', label: '充电站', icon: 'bolt', key: '3' },
-  { value: 'erase', label: '擦除', icon: 'trash', key: '4' },
+  { value: 'workstation', label: '工位', icon: 'pin', key: '2' },
+  { value: 'handover', label: '接驳点', icon: 'pin', key: '3' },
+  { value: 'liftDoor', label: '升降机口', icon: 'pin', key: '4' },
+  { value: 'parking', label: '停靠位', icon: 'pin', key: '5' },
+  { value: 'erase', label: '擦除', icon: 'trash', key: '6' },
+  { value: 'station', label: '站点', icon: 'pin', key: '7' },
+  { value: 'charge', label: '充电站', icon: 'bolt', key: '8' },
 ]
+
+const TOOL_BY_KEY: Record<string, Tool> = Object.fromEntries(
+  TOOL_OPTIONS.map((option) => [option.key, option.value as Tool]),
+)
 
 const BRUSH_OPTIONS = [
   { value: '1', label: '1×1' },
@@ -93,7 +120,13 @@ const dirty = computed(() => {
 
 const obstacleCount = computed(() => draft.value?.obstacles.length ?? 0)
 const stationCount = computed(
-  () => draft.value?.stations.filter((item) => item.type !== 'charge').length ?? 0,
+  () => draft.value?.stations.filter((item) => item.type === 'station').length ?? 0,
+)
+const markCounts = computed(() =>
+  MARK_KINDS.map((kind) => ({
+    ...kind,
+    count: draft.value?.stations.filter((item) => item.type === kind.type).length ?? 0,
+  })),
 )
 const chargeCount = computed(
   () => draft.value?.stations.filter((item) => item.type === 'charge').length ?? 0,
@@ -215,7 +248,7 @@ function eraseCell(cell: { x: number; y: number }): void {
   map.stations = map.stations.filter((item) => !(item.x === cell.x && item.y === cell.y))
 }
 
-function placeStation(cell: { x: number; y: number }, type: 'station' | 'charge'): void {
+function placeStation(cell: { x: number; y: number }, type: StationKind): void {
   const map = draft.value
   if (!map) return
   const existing = map.stations.find((item) => item.x === cell.x && item.y === cell.y)
@@ -224,8 +257,10 @@ function placeStation(cell: { x: number; y: number }, type: 'station' | 'charge'
     return
   }
   map.stations = map.stations.filter((item) => !(item.x === cell.x && item.y === cell.y))
+  // 每层只有一部升降机：放新的升降机口时移除旧的
+  if (type === 'liftDoor') map.stations = map.stations.filter((item) => item.type !== 'liftDoor')
   map.stations.push({
-    id: formatStationId(type === 'charge' ? 'C' : 'S'),
+    id: formatStationId(STATION_PREFIX[type]),
     x: cell.x,
     y: cell.y,
     type,
@@ -253,7 +288,7 @@ function onCell(cell: { x: number; y: number }): void {
     for (const target of brushCells(cell)) eraseCell(target)
     return
   }
-  placeStation(cell, tool.value === 'charge' ? 'charge' : 'station')
+  placeStation(cell, tool.value as StationKind)
 }
 
 function onStrokeEnd(): void {
@@ -360,6 +395,57 @@ async function onReset(): Promise<void> {
   }
 }
 
+function openFilePicker(): void {
+  fileInput.value?.click()
+}
+
+async function onPickFile(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  if (dirty.value) {
+    const confirmed = await confirmDialog({
+      title: '从文件加载',
+      message: '将丢弃当前所有未保存的修改，并加载所选 JSON 地图。',
+      confirmLabel: '丢弃并加载',
+      danger: true,
+    })
+    if (!confirmed) return
+  }
+  try {
+    const raw = JSON.parse(await file.text()) as Partial<AgvMap>
+    if (typeof raw.width !== 'number' || typeof raw.height !== 'number') {
+      throw new Error('缺少 width / height')
+    }
+    const map: AgvMap = {
+      ...(raw as AgvMap),
+      obstacles: raw.obstacles ?? [],
+      stations: raw.stations ?? [],
+      paths: raw.paths ?? [],
+    }
+    applyLoadedMap(map)
+    loadedName.value = file.name.replace(/\.json$/i, '')
+    errorText.value = ''
+    toast.success(`已加载 ${file.name}`, `${map.width} × ${map.height}，站点 ${map.stations.length} 个`)
+  } catch (error) {
+    toast.error('文件解析失败', error instanceof Error ? error.message : String(error))
+  }
+}
+
+function onExport(): void {
+  const map = draft.value
+  if (!map) return
+  const blob = new Blob([JSON.stringify(map, null, 2)], { type: 'application/json' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = `${loadedName.value || map.mapCode || 'map'}.json`
+  link.click()
+  URL.revokeObjectURL(url)
+  baselineKey.value = keyOf(snapshot(map))
+}
+
 function onKeydown(event: KeyboardEvent): void {
   if (isTypingTarget(event.target)) return
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
@@ -373,8 +459,7 @@ function onKeydown(event: KeyboardEvent): void {
     redo()
     return
   }
-  const toolMap: Record<string, Tool> = { '1': 'obstacle', '2': 'station', '3': 'charge', '4': 'erase' }
-  const next = toolMap[event.key]
+  const next = TOOL_BY_KEY[event.key]
   if (next) {
     event.preventDefault()
     tool.value = next
@@ -384,6 +469,15 @@ function onKeydown(event: KeyboardEvent): void {
 
 <template>
   <Teleport to="#topbar-actions" defer>
+    <input ref="fileInput" type="file" accept=".json,application/json" hidden @change="onPickFile" />
+    <AppButton size="sm" variant="secondary" @click="openFilePicker">
+      <Icon name="refresh" :size="14" />
+      从文件加载
+    </AppButton>
+    <AppButton size="sm" variant="secondary" :disabled="!draft" @click="onExport">
+      <Icon name="save" :size="14" />
+      导出到文件
+    </AppButton>
     <AppButton size="sm" variant="secondary" :disabled="!history.length" @click="undo">
       <Icon name="undo" :size="14" />
       撤销
@@ -411,8 +505,11 @@ function onKeydown(event: KeyboardEvent): void {
         v-else-if="!draft"
         class="editor-empty"
         title="暂无可编辑的地图"
-        :description="`${errorText}。请确认后端已配置当前地图。`"
+        :description="`${errorText}。请确认后端已配置当前地图，或从文件加载。`"
       >
+        <AppButton variant="secondary" @click="openFilePicker">
+          从文件加载
+        </AppButton>
         <AppButton variant="primary" @click="loadMap">
           <Icon name="refresh" :size="14" />
           重新加载
@@ -478,7 +575,7 @@ function onKeydown(event: KeyboardEvent): void {
       </div>
 
       <section class="panel-section">
-        <div class="section-title">工具 <span class="section-note">快捷键 1–4</span></div>
+        <div class="section-title">工具 <span class="section-note">快捷键 1–8</span></div>
         <div class="tool-list">
           <button
             v-for="option in TOOL_OPTIONS"
@@ -537,8 +634,11 @@ function onKeydown(event: KeyboardEvent): void {
 
       <section class="panel-section stats">
         <div class="stat"><span class="stat-value num">{{ obstacleCount }}</span><span class="stat-label">障碍</span></div>
-        <div class="stat"><span class="stat-value num">{{ stationCount }}</span><span class="stat-label">站点</span></div>
-        <div class="stat"><span class="stat-value num">{{ chargeCount }}</span><span class="stat-label">充电站</span></div>
+        <div v-for="kind in markCounts" :key="kind.type" class="stat">
+          <span class="stat-value num">{{ kind.count }}</span><span class="stat-label">{{ kind.label }}</span>
+        </div>
+        <div v-if="stationCount" class="stat"><span class="stat-value num">{{ stationCount }}</span><span class="stat-label">站点</span></div>
+        <div v-if="chargeCount" class="stat"><span class="stat-value num">{{ chargeCount }}</span><span class="stat-label">充电站</span></div>
       </section>
 
       <section class="panel-section">
@@ -835,6 +935,7 @@ function onKeydown(event: KeyboardEvent): void {
 
 .stats {
   flex-direction: row;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 8px;
 }

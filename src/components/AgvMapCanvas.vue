@@ -199,6 +199,14 @@ function agvAt(cell: { x: number; y: number }): AgvSnapshot | undefined {
   return props.agvs.find((agv) => agv.x === cell.x && agv.y === cell.y)
 }
 
+// 楼层地图标注类型：颜色与中文名（未列出的类型按普通站点显示）
+const STATION_STYLE: Record<string, { color: string; label: string }> = {
+  workstation: { color: '#0071e3', label: '工位' },
+  handover: { color: '#ff9f0a', label: '接驳点' },
+  liftDoor: { color: '#af52de', label: '升降机口' },
+  parking: { color: '#34c759', label: '停靠位' },
+}
+
 function stationAt(cell: { x: number; y: number }): Station | undefined {
   return (props.map?.stations ?? []).find((station) => station.x === cell.x && station.y === cell.y)
 }
@@ -416,7 +424,9 @@ function draw(): void {
     ctx.fill()
     ctx.beginPath()
     ctx.arc(cx, cy, radius, 0, TAU)
-    ctx.fillStyle = charge ? cssVar('--map-charge') : cssVar('--map-station')
+    ctx.fillStyle = charge
+      ? cssVar('--map-charge')
+      : STATION_STYLE[station.type]?.color ?? cssVar('--map-station')
     ctx.fill()
     if (charge && radius >= 4) drawBolt(ctx, cx, cy, radius * 0.8)
 
@@ -624,8 +634,9 @@ function showStationTip(
   wrap: HTMLElement,
 ): void {
   tip.title = station.id
-  tip.badge = station.type === 'charge' ? '充电站' : '站点'
-  tip.color = station.type === 'charge' ? '#ff9f0a' : '#0071e3'
+  const style = STATION_STYLE[station.type]
+  tip.badge = style?.label ?? (station.type === 'charge' ? '充电站' : '站点')
+  tip.color = style?.color ?? (station.type === 'charge' ? '#ff9f0a' : '#0071e3')
   tip.lines = [{ label: '坐标', value: `(${station.x}, ${station.y})` }]
   positionTip(offsetX, offsetY, wrap)
   tip.visible = true
